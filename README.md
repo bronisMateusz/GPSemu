@@ -10,6 +10,17 @@ Use your mobile phone's hotspot to transmit fresh gps data to the PSP without ev
 No more carrying around the dongle, no need to purchase weird adapters for the PSP Go. Play your gps-required games on the go with perfect signal reception even under the tallest of the skyscrapers.
 
 ----
+## About this fork
+Bug fixes on top of upstream `769e606`, tested on a PSP-3000 with ARK-4 (Go!Explore and Kommander Shell V2411):
+
+- **Reconnects after Wi-Fi drops.** When the PSP slept or the hotspot went away for a moment, the plugin never reconnected and the game stayed on the last position. It now rejoins the saved network, looks up the gateway again and reconnects to the phone.
+- **Works with apps that run their own GPS and network code, like [Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/).** Opening GPS there used to crash the console. The plugin now hooks the driver functions with jumps instead of replacing syscall table entries, and reports the receiver as connected while it is open. If the app is already online, the plugin uses its Wi-Fi instead of starting a second network stack.
+- **Correct `sceUsbGpsClose` NID** (`0x6EED4811`; upstream hooked `0x54D26AA4`, which is `GetInitDataLocation`).
+- A short step log in `SEPLUGINS/GPSEMU/log.txt`, to see where things stop if something goes wrong.
+
+The commit messages explain each change. Install and configuration are the same as upstream.
+
+----
 ## How do I install this masterpiece?
 Well like any other plugin! It requires ARK-4 or newer, drop the PRX file into your SEPLUGINS/ folder on your memory stick and register it into your PLUGINS.TXT for your version of [Go!Explore](https://www.serialstation.com/search/?search=GO%21Explore) or any other app that requires the GPS.<br>
 ### Too lazy? Try out StoreStation for automatic installation
