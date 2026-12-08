@@ -136,6 +136,10 @@ int module_connect_server(const char* gateway) {
     sceNetInetInetPton(AF_INET, gateway, &server_addr.sin_addr);
 
     while (tryInit == 1) {
+        /* Wi-Fi gone while retrying: let the caller rejoin it first. */
+        int state = 0;
+        if (sceNetApctlGetState(&state) != 0 || state != 4) return -1;
+
         const int sock = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
         if (sock < 0) {
             sceKernelDelayThreadCB(100000);
@@ -149,24 +153,66 @@ int module_connect_server(const char* gateway) {
     return -1;
 }
 
+/* Returns when the link to the phone is lost (recv error, timeout, short read, or send
+ * error) so the caller can reconnect. Previously errors were ignored and the loop kept
+ * using a dead socket forever, e.g. after the PSP slept or the hotspot dropped — the
+ * game then stayed on the last position. */
+/* TCP may deliver the 244-byte packet in pieces (common over Wi-Fi). Read until the
+ * whole packet is in; only a real error, a closed connection or the timeout fail. */
+static int module_recv_full(const int sock, void *buf, const int len) {
+    int got = 0;
+    while (got < len) {
+        const int n = sceNetInetRecv(sock, (char *) buf + got, len - got, 0);
+        if (n <= 0) return -1;
+        got += n;
+    }
+    return got;
+}
+
 void module_handle_server(const int sock) {
+    /* A dead link must not block recv() forever, but an iPhone can go quiet for a few
+     * seconds while its screen locks — 3 s was too short and dropped the link on every
+     * lock. 15 s rides that out; a slept PSP is caught anyway by the failing send().
+     * PSP takes the timeout in microseconds. */
+    unsigned int timeout = 15 * 1000 * 1000;
+    sceNetInetSetsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
     while (tryInit == 1) {
         const char msg = '\n';
         Pck recv = {};
-        const int bytes = sceNetInetRecv(sock, &recv, sizeof(Pck), 0);
-        
-        if (bytes == sizeof(Pck)) {
-            mutexLock(&gpsLock);
-            tcpData = recv;
-            mutexUnlock(&gpsLock);
-        }
+        const int bytes = module_recv_full(sock, &recv, sizeof(Pck));
+
+        if (bytes != sizeof(Pck)) return;   /* error / timeout / closed */
+
+        mutexLock(&gpsLock);
+        tcpData = recv;
+        mutexUnlock(&gpsLock);
 
         for (int i = 0; tryInit == 1 && i < 200; i++) sceKernelDelayThreadCB(1000);
-        if (tryInit == 1) sceNetInetSend(sock, &msg, 1, 0);
+        if (tryInit == 1 && sceNetInetSend(sock, &msg, 1, 0) < 0) return;
     }
 }
 
-int module_net_thread(SceSize, void *) {    
+/* Wi-Fi up (state 4 = got IP)? */
+static int module_wifi_up() {
+    int state = 0;
+    return sceNetApctlGetState(&state) == 0 && state == 4;
+}
+
+/* After the PSP sleeps its Wi-Fi is down and nothing brings it back (the disconnect
+ * handler doesn't manage it), so actively rejoin the saved hotspot: ask for a connect
+ * whenever the link is idle-disconnected, at most every ~5 s, until we have an IP. */
+static void module_ensure_wifi(const short net) {
+    for (int i = 0; tryInit == 1 && !module_wifi_up(); i++) {
+        int state = 0;
+        if (i % 50 == 0 && sceNetApctlGetState(&state) == 0 && state == 0) {
+            sceNetApctlConnect(net);
+        }
+        sceKernelDelayThreadCB(100000);
+    }
+}
+
+int module_net_thread(SceSize, void *) {
     module_setup_net();
     const short net = module_find_net();
     if (net < 0) goto done;
@@ -174,13 +220,21 @@ int module_net_thread(SceSize, void *) {
     selectedNetwork = net;
     sceNetApctlAddHandler(module_event_handler, NULL);
 
-    const netgateway netg = module_find_server();
-    if (netg.gateway[0] == 0) return 0;
-    
-    const int sock = module_connect_server(netg.gateway);
-    if (sock >= 0) {
+    /* Keep serving: when the link drops, get Wi-Fi back (rejoining actively if needed),
+     * look up the gateway again and reconnect to the phone. */
+    while (tryInit == 1) {
+        module_ensure_wifi(net);
+
+        const netgateway netg = module_find_server();
+        if (netg.gateway[0] == 0) break;
+
+        const int sock = module_connect_server(netg.gateway);
+        if (sock < 0) continue;   /* Wi-Fi went away while connecting: start over */
+
         module_handle_server(sock);
         sceNetInetClose(sock);
+
+        for (int i = 0; tryInit == 1 && i < 1000; i++) sceKernelDelayThreadCB(1000);
     }
 
     done:
