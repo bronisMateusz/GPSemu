@@ -11,7 +11,7 @@ PRX_EXPORTS = exports.exp
 PSP_FW_VERSION = 660
 USE_KERNEL_LIBS	= 0
 
-LIBS = -lpspsystemctrl_user -lpsprtc -lpsputility -lpspnet -lpspnet_inet -lpspnet_apctl
+LIBS = -lpspsystemctrl_user -lpspkubridge -lpsprtc -lpsputility -lpspnet -lpspnet_inet -lpspnet_apctl
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build_prx.mak

@@ -84,13 +84,44 @@ short module_find_net() {
     return -1;
 }
 
-void module_setup_net() {
-    sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
-    sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
+/* What we brought up ourselves. An app with its own networking (Kommander) may already
+ * have the modules loaded and the stack running; then each call fails, we use what's
+ * there, and on the way out only undo our own part, never the app's network. */
+static char ownCommon, ownInet, ownNet, ownInetInit, ownApctl;
 
-    sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024);
-	sceNetInetInit();
-	sceNetApctlInit(0x8000, 48);
+void module_setup_net() {
+    ownCommon = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON) == 0;
+    ownInet = sceUtilityLoadNetModule(PSP_NET_MODULE_INET) == 0;
+
+    /* The app already runs its own network stack (apctl answers): touch nothing.
+     * sceNetInit does NOT fail when called a second time: it re-creates the stack's
+     * memory pool under the app, which crashed Kommander right after GPS started. */
+    int state = 0;
+    if (!ownCommon && sceNetApctlGetState(&state) == 0) {
+        log_hex("net: app's own stack in use, apctl state", (u32) state);
+        return;
+    }
+
+    ownNet = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024) == 0;
+    ownInetInit = sceNetInetInit() == 0;
+    ownApctl = sceNetApctlInit(0x8000, 48) == 0;
+    log_hex("net: own modules/net/inet/apctl",
+            (ownCommon << 16) | (ownInet << 12) | (ownNet << 8) | (ownInetInit << 4) | ownApctl);
+}
+
+static void module_teardown_net() {
+    if (ownApctl) sceNetApctlTerm();
+    if (ownInetInit) sceNetInetTerm();
+    if (ownNet) sceNetTerm();
+    if (ownInet) sceUtilityUnloadNetModule(PSP_NET_MODULE_INET);
+    if (ownCommon) sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+    ownApctl = ownInetInit = ownNet = ownInet = ownCommon = 0;
+}
+
+/* Wi-Fi up (state 4 = got IP)? */
+static int module_wifi_up() {
+    int state = 0;
+    return sceNetApctlGetState(&state) == 0 && state == 4;
 }
 
 netgateway module_find_server() {
@@ -101,6 +132,8 @@ netgateway module_find_server() {
             netgateway gateway;
             memcpy_c(gateway.gateway, info.gateway, 16);
             gateway.gateway[15] = 0;
+            log_raw("net: gateway ");
+            log_msg(gateway.gateway);
             return gateway;
         }
     }
@@ -181,13 +214,26 @@ void module_handle_server(const int sock) {
 
 int module_net_thread(SceSize, void *) {
     module_setup_net();
-    const short net = module_find_net();
-    if (net < 0) goto done;
-
-    selectedNetwork = net;
+    short net;
+    if (module_wifi_up()) {
+        /* The app is already online (e.g. Kommander joined the hotspot itself): use
+         * that link as it is and leave joining/rejoining to the app. */
+        net = 0;
+        log_msg("net: already connected, using the app's Wi-Fi");
+    } else {
+        net = module_find_net();
+        log_hex("net: joined config", (u32) net);
+        if (net < 0) goto done;
+        selectedNetwork = net;
+    }
 
     while (netThid >= 0) {
-        if (join_network(net, -2, NULL) != 1) break;
+        if (net > 0) {
+            if (join_network(net, -2, NULL) != 1) break;
+        } else {
+            while (netThid >= 0 && !module_wifi_up()) sceKernelDelayThreadCB(500000);
+            if (netThid < 0) break;
+        }
 
         const netgateway netg = module_find_server();
         if (netg.gateway[0] == 0) {
@@ -197,26 +243,28 @@ int module_net_thread(SceSize, void *) {
 
         const int sock = module_connect_server(netg.gateway);
         if (sock >= 0) {
+            log_msg("net: connected to phone");
             module_handle_server(sock);
             sceNetInetClose(sock);
+            log_msg("net: link to phone lost");
         }
     }
 
     done:
+    log_msg("net: thread done");
     selectedNetwork = -1;
     netThid = -1;
-    sceNetApctlTerm();
-    sceNetInetTerm();
-    sceNetTerm();
-    sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
-    sceUtilityUnloadNetModule(PSP_NET_MODULE_INET);
+    module_teardown_net();
     sceKernelExitDeleteThread(0);
     return 0;
 }
 
 void module_net_setup() {
     if (netThid >= 0) return;
-    const SceUID thid = sceKernelCreateThread("gpse_nt", module_net_thread, 0x17, 1024 * 128, PSP_THREAD_ATTR_USER, NULL);
+    /* 32 KB is plenty for this thread; the original 128 KB came out of the host app's
+     * memory, which apps that budget their RAM (Kommander) don't expect. */
+    const SceUID thid = sceKernelCreateThread("gpse_nt", module_net_thread, 0x17, 1024 * 32, PSP_THREAD_ATTR_USER, NULL);
+    log_hex("net: thread", (u32) thid);
     if (thid >= 0) {
         netThid = thid;
         sceKernelStartThread(thid, 0, NULL);
