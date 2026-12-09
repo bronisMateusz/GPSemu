@@ -11,11 +11,11 @@ No more carrying around the dongle, no need to purchase weird adapters for the P
 
 ----
 ## About this fork
-Bug fixes on top of upstream `769e606`, tested on a PSP-3000 with ARK-4 (Go!Explore and Kommander Shell V2411):
+Changes on top of upstream `27b51ee` (v1.1), tested on a PSP-3000 with ARK-4 (Go!Explore and Kommander Shell V2411). Reconnecting after Wi-Fi drops is upstream's own fix since v1.1; this fork adds:
 
-- **Reconnects after Wi-Fi drops.** When the PSP slept or the hotspot went away for a moment, the plugin never reconnected and the game stayed on the last position. It now rejoins the saved network, looks up the gateway again and reconnects to the phone.
-- **Works with apps that run their own GPS and network code, like [Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/).** Opening GPS there used to crash the console. The plugin now hooks the driver functions with jumps instead of replacing syscall table entries, and reports the receiver as connected while it is open. If the app is already online, the plugin uses its Wi-Fi instead of starting a second network stack.
-- **Correct `sceUsbGpsClose` NID** (`0x6EED4811`; upstream hooked `0x54D26AA4`, which is `GetInitDataLocation`).
+- **Works with apps that run their own GPS and network code, like [Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/).** Opening GPS there used to crash the console. The plugin now hooks the driver functions with jumps instead of replacing syscall table entries, and reports the receiver as connected while it is open. If the app is already online, the plugin uses its Wi-Fi instead of starting a second network stack, and on the way out it only tears down what it started itself.
+- **`sceUsbGpsClose` and `sceUsbGpsGetInitDataLocation` hooked under the right NIDs** (`0x6EED4811` and `0x54D26AA4`, as in PPSSPP). Open and Close also call the real driver function first.
+- A smaller network thread stack (32 KB instead of 128 KB).
 - A short step log in `SEPLUGINS/GPSEMU/log.txt`, to see where things stop if something goes wrong.
 
 The commit messages explain each change. Install and configuration are the same as upstream.
