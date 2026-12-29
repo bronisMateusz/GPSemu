@@ -47,8 +47,8 @@ volatile char netStarted;
 
 /* --- GPS driver hooks ---------------------------------------------------------------
  * NIDs of library "sceUsbGps" (module sceUSBGps_Driver), as resolved by Kommander and
- * listed by PPSSPP. The original plugin hooked Close under 0x54D26AA4, which is really
- * GetInitDataLocation, so the real Close was never replaced. */
+ * listed by PPSSPP. Upstream v1.1 hooked Close under 0x54D26AA4, which is really
+ * GetInitDataLocation; v1.2 swapped those two NIDs to the values below. */
 #define NID_OPEN              0x9F267D34
 #define NID_CLOSE             0x6EED4811
 #define NID_GET_STATE         0x7C16AC3A
