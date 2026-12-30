@@ -1,6 +1,8 @@
 #pragma once
 
 #include <pspnet.h>
+#include <errno.h>
+#include <sys/socket.h>
 #include <arpa/inet.h>
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
@@ -141,7 +143,41 @@ netgateway module_find_server() {
 }
 
 #define LEBE(x) ((unsigned short)((((x) & 0x00FF) << 8) | (((x) & 0xFF00) >> 8)))
-int module_connect_server(const char* gateway) {
+/* The stack may report its own BSD number or the SDK's. */
+#define IS_REFUSED(error) ((error) == ECONNREFUSED || (error) == 61)
+
+#define CONNECT_TIMEOUT 3000000
+/* Attempts in a row without any answer before the Wi-Fi link itself is taken for dead. */
+#define MAX_UNANSWERED 3
+
+/* One attempt, given up after CONNECT_TIMEOUT: a plain connect blocks for over a minute
+ * when the phone doesn't answer. Returns 0 or the stack's error (-1 = no answer). */
+static int connect_once(const int sock, const struct sockaddr_in *addr) {
+    int on = 1, off = 0;
+    sceNetInetSetsockopt(sock, SOL_SOCKET, SO_NONBLOCK, &on, sizeof(on));
+    sceNetInetConnect(sock, (const struct sockaddr *) addr, sizeof(*addr));
+
+    const SceUInt start = sceKernelGetSystemTimeLow();
+    while (netThid >= 0 && (sceKernelGetSystemTimeLow() - start) < CONNECT_TIMEOUT) {
+        /* Only a connected socket has a peer. */
+        struct sockaddr_in peer;
+        socklen_t len = sizeof(peer);
+        if (sceNetInetGetpeername(sock, (struct sockaddr *) &peer, &len) == 0) {
+            sceNetInetSetsockopt(sock, SOL_SOCKET, SO_NONBLOCK, &off, sizeof(off));
+            return 0;
+        }
+        int error = 0;
+        len = sizeof(error);
+        if (sceNetInetGetsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &len) == 0 && error != 0)
+            return error;
+        sceKernelDelayThreadCB(50 * 1000);
+    }
+    return -1;
+}
+
+/* Returns a connected socket, or -1 when Wi-Fi went down or has to be joined again
+ * (then *linkDead is set). */
+int module_connect_server(const char* gateway, char *linkDead) {
     const unsigned short port = 52380;
 
     struct sockaddr_in server_addr;
@@ -152,26 +188,65 @@ int module_connect_server(const char* gateway) {
 
     sceNetInetInetPton(AF_INET, gateway, &server_addr.sin_addr);
 
+    int unanswered = 0, lastError = 0;
+    *linkDead = 0;
     while (netThid >= 0) {
-        int state = 0;
-        if (sceNetApctlGetState(&state) != 0 || state != 4) return -1;
+        if (!module_wifi_up()) {
+            log_msg("net: Wi-Fi down while connecting");
+            return -1;
+        }
 
         const int sock = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
         if (sock < 0) {
             sceKernelDelayThreadCB(100000);
             continue;
         }
-        if (sceNetInetConnect(sock, (struct sockaddr *) &server_addr, sizeof(server_addr)) == 0) return sock;
+        const int error = connect_once(sock, &server_addr);
+        if (error == 0) return sock;
         sceNetInetClose(sock);
-        if (sceNetApctlGetState(&state) != 0 || state != 4) return -1;
+
+        /* Once per kind of error, not per attempt: the app may be off for hours. */
+        if (error != lastError) log_hex("net: connect failed, error", (u32) error);
+        lastError = error;
+
+        /* Refused = the phone is there, only the app isn't listening: just keep trying. */
+        unanswered = IS_REFUSED(error) ? 0 : unanswered + 1;
+        if (unanswered >= MAX_UNANSWERED) {
+            *linkDead = 1;
+            return -1;
+        }
         sceKernelDelayThreadCB(1000000);
     }
 
     return -1;
 }
 
-#define LASTRECV_TIMEOUT 30000000
-void module_handle_server(const int sock) {
+/* Leaves the hotspot, so that join_network joins it afresh: apctl can go on reporting
+ * "connected" on a link that no longer carries anything. */
+static void module_leave_wifi() {
+    log_msg("net: joining Wi-Fi again");
+    sceNetApctlDisconnect();
+    for (int i = 0; netThid >= 0 && i < 100; i++) {
+        int state = 0;
+        if (sceNetApctlGetState(&state) != 0 || state == 0) break;
+        sceKernelDelayThreadCB(50 * 1000);
+    }
+}
+
+/* The phone answers every request, five times a second: a few seconds without a packet
+ * mean the connection is dead. (It used to be 30 s of a frozen position.) */
+#define LASTRECV_TIMEOUT 3000000
+/* A link that ended sooner than this is not opened again at once: when it keeps failing
+ * right away, reconnecting would run in a tight loop. */
+#define SHORT_LINK 2000000
+static const char *const LINK_SILENT = "phone went silent";
+/* With the error of the network call that failed. */
+static const char *link_failed(const char *call) {
+    log_hex(call, (u32) sceNetInetGetErrno());
+    return "network error";
+}
+/* Returns why the connection ended, for the log. */
+const char *module_handle_server(const int sock) {
     Pck pkt;
     size_t offset = 0;
     const char msg = '\n';
@@ -186,13 +261,14 @@ void module_handle_server(const int sock) {
 
         SceNetInetTimeval tv = {0, 50 * 1000};
         const int sel = sceNetInetSelect(sock + 1, &readfds, NULL, NULL, &tv);
-        if (sel < 0) break;
+        if (sel < 0) return link_failed("net: select error");
 
         const SceUInt now = sceKernelGetSystemTimeLow();
 
         if (sel > 0 && FD_ISSET(sock, &readfds)) {
             const int bytes = sceNetInetRecv(sock, (char *)&pkt + offset, sizeof(Pck) - offset, 0);
-            if (bytes <= 0) break;
+            if (bytes == 0) return "closed by phone";
+            if (bytes < 0) return link_failed("net: recv error");
 
             lastRecv = now;
             offset += bytes;
@@ -203,17 +279,21 @@ void module_handle_server(const int sock) {
                 mutexUnlock(&gpsLock);
                 offset = 0;
             }
-        } else if ((now - lastRecv) >= LASTRECV_TIMEOUT) break;
+        } else if ((now - lastRecv) >= LASTRECV_TIMEOUT) return module_wifi_up() ? LINK_SILENT : "Wi-Fi down";
 
         if ((now - lastSend) >= 200000) {
-            if (sceNetInetSend(sock, &msg, 1, 0) <= 0) break;
+            if (sceNetInetSend(sock, &msg, 1, 0) <= 0) return link_failed("net: send error");
             lastSend = now;
         }
     }
+    return "plugin stopping";
 }
 
 int module_net_thread(SceSize, void *) {
     module_setup_net();
+    int powerSave = -1;
+    sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_WLAN_POWERSAVE, &powerSave);
+    log_hex("net: WLAN power save", (u32) powerSave);
     short net;
     if (module_wifi_up()) {
         /* The app is already online (e.g. Kommander joined the hotspot itself): use
@@ -241,13 +321,22 @@ int module_net_thread(SceSize, void *) {
             continue;
         }
 
-        const int sock = module_connect_server(netg.gateway);
+        char linkDead = 0;
+        const int sock = module_connect_server(netg.gateway, &linkDead);
         if (sock >= 0) {
             log_msg("net: connected to phone");
-            module_handle_server(sock);
+            const SceUInt start = sceKernelGetSystemTimeLow();
+            const char *reason = module_handle_server(sock);
             sceNetInetClose(sock);
-            log_msg("net: link to phone lost");
+            log_raw("net: link to phone lost: ");
+            log_msg(reason);
+            /* Every minute or two an iPhone's hotspot stops delivering to the PSP, while what
+             * the PSP sends still arrives. Connecting again on the same Wi-Fi link never
+             * worked then, joining afresh always did. */
+            linkDead = reason == LINK_SILENT;
+            if ((sceKernelGetSystemTimeLow() - start) < SHORT_LINK) sceKernelDelayThreadCB(1000000);
         }
+        if (linkDead && net > 0) module_leave_wifi(); /* net == 0: the link is the app's, leave it alone */
     }
 
     done:

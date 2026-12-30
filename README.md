@@ -11,14 +11,22 @@ No more carrying around the dongle, no need to purchase weird adapters for the P
 
 ----
 ## About this fork
-Changes on top of upstream `6dbf88e` (v1.2), tested on a PSP-3000 with ARK-4 (Go!Explore and Kommander Shell V2411). Reconnecting after Wi-Fi drops is upstream's own fix since v1.1, and v1.2 hooks `sceUsbGpsClose` and `sceUsbGpsGetInitDataLocation` under the right NIDs (`0x6EED4811` and `0x54D26AA4`). This fork adds:
+Based on [RegularRabbit05/GPSemu](https://github.com/RegularRabbit05/GPSemu) v1.2 (`6dbf88e`). It works with the same companion apps, and with the same configuration file.
 
-- **Works with apps that run their own GPS and network code, like [Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/).** Opening GPS there used to crash the console. The plugin now hooks the driver functions with jumps instead of replacing syscall table entries, and reports the receiver as connected while it is open. If the app is already online, the plugin uses its Wi-Fi instead of starting a second network stack, and on the way out it only tears down what it started itself.
-- Open and Close call the real driver function first.
-- A smaller network thread stack (32 KB instead of 128 KB).
-- A short step log in `SEPLUGINS/GPSEMU/log.txt`, to see where things stop if something goes wrong.
+| | Original v1.2 | This fork (v8) |
+|---|---|---|
+| **Go!Explore** | Yes | Yes |
+| **[Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/)** | Crashes when GPS is opened | Works |
+| **Phone goes silent while Wi-Fi still looks connected** | Noticed after 30 s, then connects again on the same Wi-Fi link | Noticed after 3 s, then joins the hotspot afresh; about 10 s in all with an iPhone |
+| **Connection attempt the phone doesn't answer** | No time limit | Given up after 3 s; after three in a row it joins the hotspot afresh |
+| **App that is already online** | Starts a second network stack | Uses the app's Wi-Fi and leaves it running on exit |
+| **GPS driver hooks** | Replaced syscall table entries | Jumps inside the driver; Open and Close still run the real function |
+| **USB state while GPS is open** | Not changed | Reported as connected, which Kommander waits for |
+| **Network thread stack** | 128 KB | 32 KB |
+| **Log** | None | `SEPLUGINS/GPSEMU/log.txt`, with times and reasons for every disconnect |
+| **Ready-made PRX** | [Releases](https://github.com/RegularRabbit05/GPSemu/releases) | Not published yet, build it with `make` |
 
-The commit messages explain each change. Install and configuration are the same as upstream.
+Tested on a PSP-3000 with ARK-4: Go!Explore with v8, Kommander Shell V2411 with the previous version (v6). The fast recovery matters mostly with an iPhone, whose hotspot stopped delivering to the PSP every minute or two in our tests.
 
 ----
 ## How do I install this masterpiece?
