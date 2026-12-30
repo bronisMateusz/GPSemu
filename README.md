@@ -16,7 +16,8 @@ Changes on top of upstream `6dbf88e` (v1.2), tested on a PSP-3000 with ARK-4 (Go
 - **Works with apps that run their own GPS and network code, like [Kommander Shell](https://www.komstation.com/downloads/kommander-shell-psp/).** Opening GPS there used to crash the console. The plugin now hooks the driver functions with jumps instead of replacing syscall table entries, and reports the receiver as connected while it is open. If the app is already online, the plugin uses its Wi-Fi instead of starting a second network stack, and on the way out it only tears down what it started itself.
 - Open and Close call the real driver function first.
 - A smaller network thread stack (32 KB instead of 128 KB).
-- A short step log in `SEPLUGINS/GPSEMU/log.txt`, to see where things stop if something goes wrong.
+- Reconnects by itself when the link to the phone dies: after 3 s without a packet instead of 30 s, joining the hotspot afresh (an iPhone's stops delivering to the PSP every minute or two), with a time limit on every attempt.
+- A short step log with times in `SEPLUGINS/GPSEMU/log.txt` (older ones in `log_prev.txt`), to see where things stop if something goes wrong.
 
 The commit messages explain each change. Install and configuration are the same as upstream.
 

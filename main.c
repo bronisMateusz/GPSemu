@@ -242,7 +242,7 @@ EXPORT int module_start(SceSize args, void *argp) {
    netStarted = 0;
    gpsLock = 0;
    log_start();
-   log_msg("GPSemu v6 loaded");
+   log_msg("--- GPSemu v8 loaded");
       _StartModuleHandler = sctrlHENSetStartModuleHandler(StartModuleHandler);
    return 0;
 }
